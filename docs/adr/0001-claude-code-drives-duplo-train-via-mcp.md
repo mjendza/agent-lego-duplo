@@ -51,7 +51,8 @@ The process lives as long as the Claude Code session. That makes it the **single
 
 - **Timeouts.** Each command has a 5 s timeout. Device attach waits up to 10 s, and a re-scan up to 20 s.
 - **Retry once.** On failure, `run()` drops the stale link, re-scans for the **same train** (it remembers the UUID) and retries the command once. Usage errors (for example "no LED") are not retried.
-- **Background reconnect.** An unexpected disconnect triggers one background re-scan.
+- **Background reconnect.** Once a connection is wanted, a lost link or a failed connect starts a background loop that re-scans (20 s scan, 2–15 s pause) until the train is back or `disconnect` is called. After every (re)connect the last requested light color is re-applied.
+- **One owner across sessions.** `src/shared.js` elects the first server as owner of the BLE link through a local named pipe. Servers of other Claude Code sessions forward their tool and hook calls to it, so the train shows the last state any session pushed. A follower takes over when the owner exits.
 - **No half-open links.** If connecting fails halfway, the hub is released. Otherwise the train would stay connected and be invisible to the next scan.
 - **No dedupe needed by callers.** Concurrent `connect` calls share one in-flight promise.
 - **Fast paths.** `stop` and the hook horn never reconnect. A hub that loses its link stops its motor anyway.
@@ -70,7 +71,8 @@ A shell-command hook would start a new process. That process can't use the exist
 - `scanning… press the green button`
 - `connected`, with battery and motion
 - `link lost, reconnecting…`
-- not found or disconnected, with a hint to run `/train-connect`
+- `train not found, press the green button (retrying…)` or `connect failed, retrying automatically…` while the background loop retries
+- not connected, with a hint to run `/train-connect` (only before the first connect or after an explicit disconnect)
 
 ### 5. Slash commands are thin prompts
 

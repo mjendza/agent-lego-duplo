@@ -34,6 +34,13 @@ test("stale file from a dead server is reported offline", () => {
 
 test("reconnecting and lost states", () => {
   assert.match(render({ pid: process.pid, phase: "reconnecting" }), /reconnecting/);
+  assert.match(render({ pid: process.pid, phase: "reconnecting", lastError: "Lost connection to the train." }), /link lost, reconnecting/);
+  // Failed connects are retried by the server: never tell the user to run /train-connect.
+  const notFound = render({ pid: process.pid, phase: "reconnecting", lastError: "No DUPLO train found within 20 s." });
+  assert.match(notFound, /press the green button \(retrying/);
+  const failed = render({ pid: process.pid, phase: "reconnecting", lastError: "Timed out after 10000 ms waiting for train connection" });
+  assert.match(failed, /connect failed, retrying automatically/);
+  assert.doesNotMatch(notFound + failed, /train-connect/);
   assert.match(render({ pid: process.pid, phase: "disconnected", lastError: "x" }), /press green button/);
   assert.match(render({ pid: process.pid, phase: "disconnected" }), /not connected/);
 });
