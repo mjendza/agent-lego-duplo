@@ -6,14 +6,48 @@ import assert from "node:assert/strict";
 import { fileURLToPath } from "node:url";
 import path from "node:path";
 import os from "node:os";
-import { readFileSync, mkdtempSync } from "node:fs";
+import { readFileSync, mkdtempSync, existsSync } from "node:fs";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 let client;
 // Keep the real status-line state file untouched while testing.
-const stateFile = path.join(mkdtempSync(path.join(os.tmpdir(), "duplo-test-")), "state.json");
+const tmp = mkdtempSync(path.join(os.tmpdir(), "duplo-test-"));
+const stateFile = path.join(tmp, "state.json");
+// A private pipe, so the tests never attach to (and drive!) a live train server.
+const pipe = process.platform === "win32"
+  ? `\\\\.\\pipe\\duplo-test-${process.pid}-${Date.now()}`
+  : path.join(tmp, "train.sock");
+const testEnv = (file) => {
+  const env = { ...process.env, DUPLO_STATE_FILE: file, DUPLO_SHARED_PIPE: pipe };
+  delete env.DUPLO_AUTOCONNECT; // never scan for a real train from the tests
+  delete env.DUPLO_SHARED;
+  return env;
+};
+
+/** Start one more MCP server on a shared pipe; collects its stderr. */
+async function startServer(file, sharedPipe = pipe) {
+  const c = new Client({ name: "test", version: "0.0.0" });
+  const transport = new StdioClientTransport({
+    command: process.execPath,
+    args: [path.join(root, "src", "server.js")],
+    cwd: root,
+    env: { ...testEnv(file), DUPLO_SHARED_PIPE: sharedPipe },
+    stderr: "pipe",
+  });
+  const logs = { text: "" };
+  transport.stderr?.on("data", (d) => { logs.text += d; });
+  await c.connect(transport);
+  return { client: c, logs };
+}
+const until = async (cond, ms = 5000) => {
+  const t0 = Date.now();
+  while (!cond()) {
+    if (Date.now() - t0 > ms) throw new Error("timed out waiting for condition");
+    await new Promise((r) => setTimeout(r, 50));
+  }
+};
 
 const call = async (name, args = {}) => {
   const res = await client.callTool({ name, arguments: args });
@@ -29,7 +63,7 @@ before(async () => {
     command: process.execPath,
     args: [path.join(root, "src", "server.js")],
     cwd: root,
-    env: { ...process.env, DUPLO_STATE_FILE: stateFile },
+    env: testEnv(stateFile),
     stderr: "pipe",
   }));
 });
@@ -124,4 +158,58 @@ test("server publishes a state file for the status line", () => {
   assert.equal(state.connected, false);
   assert.equal(state.phase, "disconnected");
   assert.equal(typeof state.pid, "number");
+});
+
+// ---- shared connection: several sessions, one train (src/shared.js)
+
+test("a second server follows the owner: forwards calls, leaves the state file and the owner alone", async () => {
+  const followerState = path.join(tmp, "follower-state.json");
+  const follower = await startServer(followerState);
+  try {
+    await until(() => /follower of the train owner/.test(follower.logs.text));
+
+    const parse = (res) => JSON.parse(res.content[0].text);
+    const status = await follower.client.callTool({ name: "status", arguments: {} });
+    assert.deepEqual(parse(status), { connected: false });
+
+    const t0 = Date.now();
+    const light = await follower.client.callTool({ name: "set_light", arguments: { color: "RED", onlyIfConnected: true } });
+    assert.deepEqual(parse(light), { changed: false, reason: "train not connected" });
+    assert.ok(Date.now() - t0 < 2000, "forwarded hook call must return immediately");
+
+    assert.equal(existsSync(followerState), false, "a follower must not write the state file");
+
+    // Proof that calls really run on the owner: it rewrites its state file.
+    const before = readFileSync(stateFile, "utf8");
+    await new Promise((r) => setTimeout(r, 5));
+    await follower.client.callTool({ name: "disconnect", arguments: {} });
+    assert.notEqual(readFileSync(stateFile, "utf8"), before, "disconnect must be executed by the owner");
+    assert.equal(existsSync(followerState), false);
+  } finally {
+    await follower.client.close();
+  }
+  // The follower's exit must not shut down or disconnect the owner.
+  const { data } = await call("status");
+  assert.deepEqual(data, { connected: false });
+  assert.equal(JSON.parse(readFileSync(stateFile, "utf8")).phase, "disconnected");
+});
+
+test("a follower takes over when the owner exits", async () => {
+  // Separate pipe: the main test server must stay the owner of the first one.
+  const pipe2 = process.platform === "win32" ? `${pipe}-b` : path.join(tmp, "train-b.sock");
+  const owner = await startServer(path.join(tmp, "owner2-state.json"), pipe2);
+  const followerState = path.join(tmp, "follower2-state.json");
+  const follower = await startServer(followerState, pipe2);
+  try {
+    await until(() => /follower of the train owner/.test(follower.logs.text));
+    await owner.client.close();
+    await until(() => /took over/.test(follower.logs.text));
+    const res = await follower.client.callTool({ name: "status", arguments: {} });
+    assert.deepEqual(JSON.parse(res.content[0].text), { connected: false });
+    // The new owner now publishes the status-line state itself.
+    await until(() => existsSync(followerState));
+    assert.equal(JSON.parse(readFileSync(followerState, "utf8")).phase, "disconnected");
+  } finally {
+    await follower.client.close();
+  }
 });

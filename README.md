@@ -123,7 +123,7 @@ Copy-Item .claude\commands\*.md $HOME\.claude\commands\
 
 Then copy the `permissions`, `hooks` and `statusLine` blocks from `.claude/settings.json` into `~/.claude/settings.json`, with the status line path made absolute (`node C:\dev\agent-lego-duplo\scripts\statusline.js`). Adjust the `Bash(...)` entries in `test-light.md` to your test runner.
 
-The hub accepts one Bluetooth connection, so only one Claude Code session at a time can own the train. A second session's server can't reach it.
+The hub accepts one Bluetooth connection, but several Claude Code sessions can still use the train together. See [One train, many sessions](#one-train-many-sessions-shared-connection).
 
 #### Quick install prompt
 
@@ -171,7 +171,7 @@ The `Stop` and `Notification` hooks also sound the horn.
 
 All hooks use the `mcp_tool` hook type, so the call goes through the MCP server that already holds the Bluetooth connection. They pass `onlyIfConnected: true`:
 
-- When the train isn't connected, the hook does nothing and doesn't scan or reconnect, so Claude never waits on it.
+- When the train isn't connected, the hook returns right away and never scans, so Claude never waits on it. The server remembers the color and shows it as soon as the train is back, so the light always matches the latest state.
 - `set_light` skips the Bluetooth write when the light already has that color. `PostToolUse` fires after every tool, but it only writes after the light has turned red.
 - The `PostToolUse` matcher `^(?!mcp__duplo-train__).*` skips the train's own tools, so the yellow/green/red result of `/test-light` and `/ci-light` stays visible until Claude's turn ends. Then `Stop` turns it blue.
 - To turn the hooks off, delete the `hooks` block from `.claude/settings.json`, or review them in `/hooks`.
@@ -181,7 +181,7 @@ All hooks use the `mcp_tool` hook type, so the call goes through the MCP server 
 `.mcp.json` sets `DUPLO_AUTOCONNECT=60`, so the MCP server starts scanning for the train as soon as Claude Code launches. You don't need to run `/train-connect`. Press the green button within 60 s and the status line goes from `scanning… press the green button` to `connected`.
 
 - The scan runs in the background, so Claude Code starts right away either way.
-- If no train is found in time, the status line says so. Press the button and run `/train-connect` or any train command.
+- If no train is found in time, or connecting fails, the server keeps retrying in the background. The status line says `train not found, press the green button (retrying…)`. Press the button and it connects by itself, with no command needed.
 - Set the value to a number of seconds (5–120), `1`/`true` for 60 s, or `0`/remove it to turn auto-connect off.
 
 ### Status line: train connection at a glance
@@ -191,23 +191,43 @@ All hooks use the `mcp_tool` hook type, so the call goes through the MCP server 
 ```
 Opus 5.5 | 🚂 connected · 🔋100% · ▶ 40%
 Opus 5.5 | 🚂 link lost, reconnecting…
+Opus 5.5 | 🚂 train not found, press the green button (retrying…)
+Opus 5.5 | 🚂 connect failed, retrying automatically…
 Opus 5.5 | 🚂 not connected (/train-connect)
 ```
 
 The MCP server writes its state to `%TEMP%\duplo-train-status.json` (override with `DUPLO_STATE_FILE`). The script only reads that file, so it never touches Bluetooth. If the server process is gone, the line shows `server offline`.
 `refreshInterval: 5` re-runs the script every 5 s, so a lost link shows up even while you're idle.
 The command path is relative, so launch `claude` from the repo root. The status line also stays blank until you accept the folder-trust prompt.
-Two Claude Code sessions share one state file, so the most recent server's state wins. That's fine with a single train.
+Only the session that owns the train writes the state file, so every session's status line shows the same, real connection state.
 A project `statusLine` replaces your own status line from `~/.claude/settings.json`. Remove the block if you'd rather keep yours.
 
 ### Reliability: timeouts, reconnect, retry
 
 - Every Bluetooth command has a 5 s timeout, so a dead link can't hang Claude.
 - If a command fails, the server drops the stale connection, re-scans for **the same train** (up to 20 s) and retries the command once.
-- If the train drops the link unexpectedly, the server re-scans once in the background. The hub goes back to blinking when it loses the link, so it usually reconnects with no button press.
+- Once a connection is wanted (auto-connect, `/train-connect` or any train command), the server **keeps reconnecting in the background**: after a lost link, a failed connect or a scan that found nothing. It scans for 20 s, pauses 2–15 s, and repeats until the train is back. You never have to re-run `/train-connect`.
+- The hub goes back to blinking when it loses the link, so it usually reconnects with no button press.
 - If connecting fails halfway (for example the motor never attaches), the server releases the hub. Otherwise the train would stay "connected" and invisible to the next scan.
-- Auto-reconnect can't wake a train that has **powered off** (after a few idle minutes). Press the green button and run any command.
-- `stop` and the horn hook never reconnect, so they stay fast.
+- Auto-reconnect can't wake a train that has **powered off** (after a few idle minutes). Press the green button; the background scan picks it up.
+- After every (re)connect the server re-applies the last requested light color, including colors that hooks asked for while the train was away.
+- `/train-disconnect` stops the background reconnect until the next connect or train command.
+- `stop` and the hooks never wait for a reconnect, so they stay fast.
+
+### One train, many sessions (shared connection)
+
+The hub accepts one Bluetooth connection, but every Claude Code session (folder, agent) starts its own MCP server. Without coordination they fight over the train and the losers show `connect failed`. So the servers share one connection:
+
+- The first server becomes the **owner**. It holds the Bluetooth link and writes the status-line state file.
+- Every other server is a **follower**. It doesn't touch Bluetooth. It forwards its tool calls and hook calls (light, horn) to the owner through a local named pipe (`\\.\pipe\duplo-train`, or a unix socket in the temp folder).
+- All sessions push their state to the same train and the **last push wins**, so the light shows the most recent state of any session.
+- When the owner session exits, a follower takes over and reconnects (if `DUPLO_AUTOCONNECT` is set). The owner disconnects on exit, so you may need to press the green button once.
+- A follower's exit doesn't disconnect the train.
+
+| Variable | Meaning |
+|---|---|
+| `DUPLO_SHARED=0` | Turn sharing off. Each server connects on its own, so only one session can use the train. |
+| `DUPLO_SHARED_PIPE` | Use a different pipe or socket path (the tests do, so they never reach a live train). Servers with different paths don't share. |
 
 ### Natural language
 
@@ -263,6 +283,7 @@ CI has no train or Bluetooth, so the hardware tests (`npm run smoke`) stay manua
 .claude/commands/          /train-connect /horn /train-start /train-stop /train-status /train-disconnect /test-light /ci-light
 src/server.js              MCP stdio server (tools)
 src/train.js               train controller on top of node-poweredup
+src/shared.js              one train for many sessions (owner/follower over a local pipe)
 scripts/check-ble.js       is Bluetooth LE usable from Node?
 scripts/smoke.js           hardware test without Claude
 scripts/statusline.js      Claude Code status line (reads the server's state file)

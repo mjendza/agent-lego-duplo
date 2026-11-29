@@ -33,7 +33,10 @@ function formatTrain(state) {
   if (!alive(state.pid) || state.phase === "offline") return "🚂 train: server offline";
   switch (state.phase) {
     case "scanning": return "🚂 scanning… press the green button";
-    case "reconnecting": return "🚂 link lost, reconnecting…";
+    case "reconnecting": // the server keeps retrying by itself; no command needed
+      if (/No DUPLO train found/.test(state.lastError ?? "")) return "🚂 train not found, press the green button (retrying…)";
+      if (state.lastError && !/Lost connection/.test(state.lastError)) return "🚂 connect failed, retrying automatically…";
+      return "🚂 link lost, reconnecting…";
     case "connected": {
       if (!state.connected) break;
       const battery = state.batteryLevel != null ? ` · 🔋${state.batteryLevel}%` : "";
@@ -41,10 +44,6 @@ function formatTrain(state) {
       const motion = p === 0 ? "stopped" : `${p > 0 ? "▶" : "◀"} ${Math.abs(p)}%`;
       return `🚂 connected${battery} · ${motion}`;
     }
-    case "error":
-      return /No DUPLO train found/.test(state.lastError ?? "")
-        ? "🚂 not found, press green button + /train-connect"
-        : "🚂 connect failed, retry /train-connect";
   }
   return state.lastError
     ? "🚂 disconnected, press green button + /train-connect"
