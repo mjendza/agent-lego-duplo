@@ -29,6 +29,34 @@ test(".claude/settings.json approves the server, allows its tools and wires horn
   }
 });
 
+test(".claude/settings.json wires the status light hooks (green working, blue done, red waiting)", () => {
+  const s = readJson(".claude/settings.json");
+  const lights = (event, matcher) =>
+    s.hooks[event]
+      .filter((g) => matcher === undefined || g.matcher === matcher)
+      .flatMap((g) => g.hooks)
+      .filter((h) => h.tool === "set_light");
+  const expect = [
+    ["UserPromptSubmit", undefined, "GREEN"],
+    ["PostToolUse", "^(?!mcp__duplo-train__).*", "GREEN"],
+    ["PreToolUse", "AskUserQuestion", "RED"],
+    ["Notification", "permission_prompt|elicitation_dialog", "RED"],
+    ["Stop", undefined, "BLUE"],
+  ];
+  for (const [event, matcher, color] of expect) {
+    const [hook] = lights(event, matcher);
+    assert.ok(hook, `${event}: set_light hook missing`);
+    assert.equal(hook.type, "mcp_tool");
+    assert.equal(hook.server, "duplo-train");
+    assert.equal(hook.input.color, color, `${event}: wrong color`);
+    assert.equal(hook.input.onlyIfConnected, true, `${event}: must not scan`);
+  }
+  // The PostToolUse matcher must not fire for the train's own tools (it would undo /test-light colors).
+  const re = new RegExp("^(?!mcp__duplo-train__).*$");
+  assert.ok(re.test("Bash") && re.test("mcp__other__x"));
+  assert.ok(!re.test("mcp__duplo-train__set_light"));
+});
+
 test("slash commands have frontmatter and only reference duplo-train tools or scoped Bash", () => {
   const dir = path.join(root, ".claude", "commands");
   const files = readdirSync(dir).filter((f) => f.endsWith(".md"));

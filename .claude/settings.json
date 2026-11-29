@@ -12,29 +12,47 @@
     "refreshInterval": 5
   },
   "hooks": {
+    "UserPromptSubmit": [
+      {
+        "hooks": [
+          { "type": "mcp_tool", "server": "duplo-train", "tool": "set_light", "input": { "color": "GREEN", "onlyIfConnected": true }, "timeout": 10 }
+        ]
+      }
+    ],
+    "PreToolUse": [
+      {
+        "matcher": "AskUserQuestion",
+        "hooks": [
+          { "type": "mcp_tool", "server": "duplo-train", "tool": "set_light", "input": { "color": "RED", "onlyIfConnected": true }, "timeout": 10 }
+        ]
+      }
+    ],
+    "PostToolUse": [
+      {
+        "matcher": "^(?!mcp__duplo-train__).*",
+        "hooks": [
+          { "type": "mcp_tool", "server": "duplo-train", "tool": "set_light", "input": { "color": "GREEN", "onlyIfConnected": true }, "timeout": 10 }
+        ]
+      }
+    ],
     "Stop": [
       {
         "hooks": [
-          {
-            "type": "mcp_tool",
-            "server": "duplo-train",
-            "tool": "horn",
-            "input": { "onlyIfConnected": true },
-            "timeout": 10
-          }
+          { "type": "mcp_tool", "server": "duplo-train", "tool": "horn", "input": { "onlyIfConnected": true }, "timeout": 10 },
+          { "type": "mcp_tool", "server": "duplo-train", "tool": "set_light", "input": { "color": "BLUE", "onlyIfConnected": true }, "timeout": 10 }
         ]
       }
     ],
     "Notification": [
       {
         "hooks": [
-          {
-            "type": "mcp_tool",
-            "server": "duplo-train",
-            "tool": "horn",
-            "input": { "onlyIfConnected": true },
-            "timeout": 10
-          }
+          { "type": "mcp_tool", "server": "duplo-train", "tool": "horn", "input": { "onlyIfConnected": true }, "timeout": 10 }
+        ]
+      },
+      {
+        "matcher": "permission_prompt|elicitation_dialog",
+        "hooks": [
+          { "type": "mcp_tool", "server": "duplo-train", "tool": "set_light", "input": { "color": "RED", "onlyIfConnected": true }, "timeout": 10 }
         ]
       }
     ]
