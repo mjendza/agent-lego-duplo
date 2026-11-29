@@ -90,8 +90,17 @@ server.registerTool("stop", {
 server.registerTool("set_light", {
   title: "Set headlight color",
   description: "Set the train's light color (NONE turns it off).",
-  inputSchema: { color: z.enum(train.COLORS) },
-}, wrap(({ color }) => train.setLight(color)));
+  inputSchema: {
+    color: z.enum(train.COLORS),
+    onlyIfConnected: z.boolean().default(false)
+      .describe("If true, do nothing when the train is not connected (no Bluetooth scan) and skip " +
+        "the write when the light already has this color. Used by hooks."),
+  },
+}, wrap(({ color, onlyIfConnected = false }) => {
+  if (onlyIfConnected && !train.isConnected()) return { changed: false, reason: "train not connected" };
+  // Hook path: never reconnect/retry, so Claude never waits on Bluetooth.
+  return train.setLight(color, onlyIfConnected ? { retry: false, skipIfUnchanged: true } : {});
+}));
 
 // Make sure the train does not keep running when Claude Code exits.
 let shuttingDown = false;

@@ -28,7 +28,7 @@ The design rests on these choices:
    - Every BLE command goes through `run()`, which adds a timeout, drops a dead link, re-scans for the same train by UUID and retries the command once.
 3. **stdout is sacred.** Stdio carries JSON-RPC, so the server sends `console.log` to stderr before anything else loads.
 4. **Bluetooth loads lazily.** `node-poweredup` is imported on first use. The server starts and passes its tests on machines with no Bluetooth (CI).
-5. **Hooks reuse the live connection.** The `Stop` and `Notification` hooks use the `mcp_tool` hook type to call `horn` inside the already-connected server. With `onlyIfConnected: true`, a disconnected train costs nothing: no scan, no wait.
+5. **Hooks reuse the live connection.** The hooks use the `mcp_tool` hook type to call `horn` and `set_light` inside the already-connected server. With `onlyIfConnected: true`, a disconnected train costs nothing: no scan, no wait.
 6. **The status line goes through a file, not Bluetooth.** The server writes its state to `%TEMP%/duplo-train-status.json` (atomic write; `DUPLO_STATE_FILE` overrides the path). `scripts/statusline.js` reads it every 5 s, checks that the server pid is alive and prints one line. It can't hang and never competes for the hub.
 7. **The lifecycle is tied to the session.** When Claude Code exits (stdin closes, SIGINT or SIGTERM), the server stops the motor, disconnects and marks the state `offline`.
 
@@ -125,12 +125,55 @@ Then copy the `permissions`, `hooks` and `statusLine` blocks from `.claude/setti
 
 The hub accepts one Bluetooth connection, so only one Claude Code session at a time can own the train. A second session's server can't reach it.
 
-### Horn hook: the train honks when Claude needs you
+#### Quick install prompt
 
-`.claude/settings.json` sets up two hooks, `Stop` (Claude finished its turn) and `Notification` (Claude is waiting for a permission or your input).
-Both call the MCP tool `horn` with `onlyIfConnected: true`. They use the `mcp_tool` hook type, so the call goes through the MCP server that already holds the Bluetooth connection.
+Instead of doing the steps above by hand, open Claude Code in **any folder** and paste the prompt below.
+Replace `C:\dev\mjendza\agent-lego-agent-mcp` with the absolute path of your clone, and run `npm install` in the clone first.
 
-- The horn only sounds after the train is connected (`/train-connect` once per session). When the train isn't connected, the hook does nothing and doesn't scan, so Claude never waits on it.
+````text
+Install the LEGO DUPLO train integration for my user account. The repo is cloned at
+C:\dev\mjendza\agent-lego-agent-mcp (call it TRAIN_DIR). Do these 4 steps, then tell me what changed:
+
+1. Register the MCP server for my user (skip if `claude mcp list` already shows duplo-train):
+   claude mcp add --transport stdio --scope user --env DUPLO_AUTOCONNECT=60 duplo-train -- node TRAIN_DIR\src\server.js
+
+2. Copy TRAIN_DIR\.claude\commands\*.md into ~/.claude/commands/ (create the folder if needed).
+   Ask before overwriting a file that already exists there.
+
+3. Merge the "permissions", "hooks" and "statusLine" blocks from TRAIN_DIR\.claude\settings.json
+   into ~/.claude/settings.json:
+   - Read ~/.claude/settings.json first and keep everything already in it. Append to arrays
+     (permissions.allow, each hooks event); never replace them. Don't add duplicates.
+   - Make the statusLine command absolute: node TRAIN_DIR\scripts\statusline.js
+   - If I already have a statusLine, ask me before replacing it.
+   - Don't copy "enabledMcpjsonServers" (it only applies to project .mcp.json servers).
+
+4. In ~/.claude/commands/test-light.md, ask me which test command my projects use
+   (e.g. npm test, dotnet test, pytest) and adjust the Bash(...) entry in allowed-tools to match.
+
+Finally, tell me to restart Claude Code, run /mcp to check that duplo-train is connected,
+and press the green button on the train.
+````
+
+To uninstall: `claude mcp remove duplo-train --scope user`, delete the copied files from `~/.claude/commands/`, and remove the train blocks from `~/.claude/settings.json`.
+
+### Hooks: horn and status light
+
+`.claude/settings.json` sets up hooks that show what Claude is doing on the train's light:
+
+| Light | When | Hook event |
+|---|---|---|
+| 🟢 **GREEN** | Claude is working | `UserPromptSubmit` (you sent a prompt), and `PostToolUse` (a tool finished, so Claude is working again after you answered a prompt) |
+| 🔴 **RED** | Claude is waiting for your answer | `Notification` with `permission_prompt` / `elicitation_dialog`, and `PreToolUse` on `AskUserQuestion` |
+| 🔵 **BLUE** | Claude finished, not working | `Stop` |
+
+The `Stop` and `Notification` hooks also sound the horn.
+
+All hooks use the `mcp_tool` hook type, so the call goes through the MCP server that already holds the Bluetooth connection. They pass `onlyIfConnected: true`:
+
+- When the train isn't connected, the hook does nothing and doesn't scan or reconnect, so Claude never waits on it.
+- `set_light` skips the Bluetooth write when the light already has that color. `PostToolUse` fires after every tool, but it only writes after the light has turned red.
+- The `PostToolUse` matcher `^(?!mcp__duplo-train__).*` skips the train's own tools, so the yellow/green/red result of `/test-light` and `/ci-light` stays visible until Claude's turn ends. Then `Stop` turns it blue.
 - To turn the hooks off, delete the `hooks` block from `.claude/settings.json`, or review them in `/hooks`.
 
 ### Auto-connect when Claude Code starts
@@ -184,7 +227,7 @@ The tools are available to Claude directly, so you can also just ask:
 | `start` | `speed` 0–100, `direction` `forward`/`backward` |
 | `drive` | `speed`, `direction`, `seconds` (≤ 60), then brakes |
 | `stop` | `brake` (default `true`) |
-| `set_light` | `color`: `BLACK, PINK, PURPLE, BLUE, LIGHT_BLUE, CYAN, GREEN, YELLOW, ORANGE, RED, WHITE, NONE` |
+| `set_light` | `color`: `BLACK, PINK, PURPLE, BLUE, LIGHT_BLUE, CYAN, GREEN, YELLOW, ORANGE, RED, WHITE, NONE`; `onlyIfConnected` (default `false`; hooks set `true` to skip scanning and unchanged colors) |
 
 All action tools connect automatically if the train isn't connected yet.
 When Claude Code exits, the server stops the motor and disconnects.
@@ -224,5 +267,5 @@ scripts/check-ble.js       is Bluetooth LE usable from Node?
 scripts/smoke.js           hardware test without Claude
 scripts/statusline.js      Claude Code status line (reads the server's state file)
 docs/adr/                  architecture decision records
-docs/architecture.excalidraw  architecture diagram
+docs/big-picture.excalidraw   architecture diagram
 ```

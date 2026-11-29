@@ -43,6 +43,7 @@ let poweredUP = null;  // PoweredUP scanner instance
 let hub = null;        // connected DuploTrainBase
 let devices = {};      // { motor, speaker, led }
 let currentPower = 0;
+let currentLight = null; // last color written to the LED (null = unknown)
 let connecting = null; // in-flight connect promise (dedupe concurrent calls)
 let lastUuid = null;   // remembered so a reconnect finds the same train
 let lastError = null;
@@ -161,7 +162,7 @@ export async function connect({ timeoutMs = 30000, name, uuid } = {}) {
 
       hub = found;
       devices = { motor, speaker, led };
-      currentPower = 0;
+      currentPower = 0; currentLight = null;
       lastUuid = found.uuid;
     } catch (e) {
       // Half-open connection: the hub stops advertising while it is connected,
@@ -289,15 +290,23 @@ export async function drive(speed, direction, seconds) {
   return { ...started, ranSeconds: seconds, moving: false };
 }
 
-export async function setLight(colorName = "WHITE") {
+/**
+ * @param {string} colorName one of COLORS
+ * @param {{ retry?: boolean, skipIfUnchanged?: boolean }} opts hooks pass
+ *   retry=false (never wait on a reconnect) and skipIfUnchanged=true (no BLE write
+ *   when the light already has this color, so frequent hooks stay cheap).
+ */
+export async function setLight(colorName = "WHITE", { retry = true, skipIfUnchanged = false } = {}) {
   const { Consts } = await loadLib();
   const key = String(colorName).toUpperCase();
   const color = Consts.Color[key];
   if (color === undefined) throw new Error(`Unknown color "${colorName}". Use one of: ${COLORS.join(", ")}`);
+  if (skipIfUnchanged && isConnected() && currentLight === key) return { light: key, changed: false };
   await run("light", () => {
     if (!devices.led) throw new UsageError("Train LED not available.");
     return devices.led.setColor(color);
-  });
+  }, { retry });
+  currentLight = key;
   return { light: key };
 }
 

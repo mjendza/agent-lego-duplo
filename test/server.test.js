@@ -89,6 +89,14 @@ test("horn with onlyIfConnected does not scan when disconnected (hook path)", as
   assert.ok(Date.now() - t0 < 2000, "must return immediately");
 });
 
+test("set_light with onlyIfConnected does not scan when disconnected (hook path)", async () => {
+  const t0 = Date.now();
+  const { res, data } = await call("set_light", { color: "GREEN", onlyIfConnected: true });
+  assert.notEqual(res.isError, true);
+  assert.deepEqual(data, { changed: false, reason: "train not connected" });
+  assert.ok(Date.now() - t0 < 2000, "must return immediately");
+});
+
 test("invalid speed is rejected", async () => {
   let failed = false;
   try {
